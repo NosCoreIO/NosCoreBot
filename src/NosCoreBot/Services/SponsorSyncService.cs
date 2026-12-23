@@ -41,6 +41,11 @@ public class SponsorSyncService
 
     private async Task TickAsync()
     {
+        if (!SponsorService.IsConfigured)
+        {
+            return;
+        }
+
         try
         {
             await RunAsync(ShouldPublish);

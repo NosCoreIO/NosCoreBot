@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using NosCoreBot.Services;
 
@@ -13,12 +14,42 @@ namespace NosCoreBot.Tests
             return new SponsorEntry("github", id, id, isPublic, isActive, monthlyCents, lifetimeCents);
         }
 
+        private static SponsorFetch Fetched(SponsorEntry[] entries, params string[] failedPlatforms)
+        {
+            return new SponsorFetch(entries.ToList(), failedPlatforms.ToHashSet());
+        }
+
+        [TestMethod]
+        public void APlatformThatCouldNotBeReadKeepsItsLastSponsors()
+        {
+            var state = new SponsorState { Snapshot = { Entry("alice", true, 1000, 3000) } };
+
+            var entries = SponsorService.ApplyLifetimeFloor(state, Fetched(new SponsorEntry[0], "github"));
+
+            Assert.AreEqual("github:alice", entries.Single().Key);
+            Assert.IsTrue(entries.Single().IsActive);
+        }
+
+        [TestMethod]
+        public void ASponsorWhoIsGoneFromAReadPlatformIsDropped()
+        {
+            var state = new SponsorState { Snapshot = { Entry("alice", true, 1000, 3000) } };
+
+            Assert.IsEmpty(SponsorService.ApplyLifetimeFloor(state, Fetched(new SponsorEntry[0])));
+        }
+
+        [TestMethod]
+        public void ALinkTypedWithOtherCapitalsStillMatches()
+        {
+            Assert.AreEqual(SponsorEntry.KeyOf("GitHub", "Alice"), Entry("alice", true, 0, 0).Key);
+        }
+
         [TestMethod]
         public void ActiveSponsorTotalGrowsWithTheFetchedValue()
         {
             var state = new SponsorState { Lifetime = { ["github:alice"] = 3000 } };
 
-            var entries = SponsorService.ApplyLifetimeFloor(state, new[] { Entry("alice", true, 1000, 9000) });
+            var entries = SponsorService.ApplyLifetimeFloor(state, Fetched(new[] { Entry("alice", true, 1000, 9000) }));
 
             Assert.AreEqual(9000, entries[0].LifetimeCents);
             Assert.AreEqual(9000, state.Lifetime["github:alice"]);
@@ -29,7 +60,7 @@ namespace NosCoreBot.Tests
         {
             var state = new SponsorState { Lifetime = { ["github:alice"] = 9000 } };
 
-            var entries = SponsorService.ApplyLifetimeFloor(state, new[] { Entry("alice", true, 1000, 3000) });
+            var entries = SponsorService.ApplyLifetimeFloor(state, Fetched(new[] { Entry("alice", true, 1000, 3000) }));
 
             Assert.AreEqual(9000, entries[0].LifetimeCents);
         }
@@ -39,7 +70,7 @@ namespace NosCoreBot.Tests
         {
             var state = new SponsorState { Lifetime = { ["github:bob"] = 2000 } };
 
-            var entries = SponsorService.ApplyLifetimeFloor(state, new[] { Entry("bob", false, 0, 7000) });
+            var entries = SponsorService.ApplyLifetimeFloor(state, Fetched(new[] { Entry("bob", false, 0, 7000) }));
 
             Assert.AreEqual(2000, entries[0].LifetimeCents);
             Assert.AreEqual(2000, state.Lifetime["github:bob"]);
@@ -50,7 +81,7 @@ namespace NosCoreBot.Tests
         {
             var state = new SponsorState();
 
-            var entries = SponsorService.ApplyLifetimeFloor(state, new[] { Entry("carol", false, 0, 4200) });
+            var entries = SponsorService.ApplyLifetimeFloor(state, Fetched(new[] { Entry("carol", false, 0, 4200) }));
 
             Assert.AreEqual(4200, entries[0].LifetimeCents);
         }
@@ -60,12 +91,12 @@ namespace NosCoreBot.Tests
         {
             var state = new SponsorState();
 
-            var entries = SponsorService.ApplyLifetimeFloor(state, new[]
+            var entries = SponsorService.ApplyLifetimeFloor(state, Fetched(new[]
             {
                 Entry("small", true, 300, 600),
                 Entry("big", true, 5000, 50000),
                 Entry("middle", true, 1000, 12000)
-            });
+            }));
 
             CollectionAssert.AreEqual(new List<string> { "big", "middle", "small" },
                 entries.ConvertAll(entry => entry.Id));

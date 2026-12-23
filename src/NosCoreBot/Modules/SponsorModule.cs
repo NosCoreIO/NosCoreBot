@@ -33,7 +33,7 @@ public class SponsorModule : ModuleBase<SocketCommandContext>
     [RequireUserPermission(GuildPermission.ManageRoles)]
     public async Task LinkSponsor(SocketGuildUser user, string platform, string id)
     {
-        var key = $"{platform.ToLowerInvariant()}:{id}";
+        var key = SponsorEntry.KeyOf(platform, id);
         await _sponsors.MutateAsync(state => state.Links[key] = user.Id);
         await ReplyAsync($"Linked {user.Mention} to `{key}`. Roles apply on the next sync.");
     }
@@ -44,7 +44,7 @@ public class SponsorModule : ModuleBase<SocketCommandContext>
     [RequireUserPermission(GuildPermission.ManageRoles)]
     public async Task UnlinkSponsor(string platform, string id)
     {
-        var key = $"{platform.ToLowerInvariant()}:{id}";
+        var key = SponsorEntry.KeyOf(platform, id);
         var removed = false;
         await _sponsors.MutateAsync(state => removed = state.Links.Remove(key));
         await ReplyAsync(removed ? $"Unlinked `{key}`." : $"No link for `{key}`.");

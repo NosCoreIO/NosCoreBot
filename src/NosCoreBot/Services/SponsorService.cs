@@ -21,8 +21,12 @@ namespace NosCoreBot.Services;
 public record SponsorEntry(string Platform, string Id, string DisplayName, bool IsPublic, bool IsActive,
     int MonthlyCents, int LifetimeCents)
 {
-    public string Key => $"{Platform}:{Id}";
+    public string Key => KeyOf(Platform, Id);
+
+    public static string KeyOf(string platform, string id) => $"{platform}:{id}".ToLowerInvariant();
 }
+
+public record SponsorFetch(List<SponsorEntry> Entries, HashSet<string> FailedPlatforms);
 
 public class SponsorState
 {
@@ -73,23 +77,43 @@ public class SponsorService
         _logger = logger;
     }
 
-    public async Task<List<SponsorEntry>> FetchAsync()
+    public static bool IsConfigured => HasGitHub || HasPatreon;
+
+    private static bool HasGitHub => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GITHUB_SPONSORS_TOKEN"));
+
+    private static bool HasPatreon => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PATREON_ACCESS_TOKEN"))
+        && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PATREON_CAMPAIGN_ID"));
+
+    public async Task<SponsorFetch> FetchAsync()
     {
-        var entries = new List<SponsorEntry>();
-        entries.AddRange(await FetchGitHubAsync());
-        entries.AddRange(await FetchPatreonAsync());
-        return entries;
+        var result = new SponsorFetch(new List<SponsorEntry>(), new HashSet<string>());
+        await FetchPlatformAsync("github", FetchGitHubAsync, result);
+        await FetchPlatformAsync("patreon", FetchPatreonAsync, result);
+        return result;
+    }
+
+    // A platform that cannot be read in full is reported as failed, so its sponsors keep their roles.
+    private async Task FetchPlatformAsync(string platform, Func<Task<List<SponsorEntry>>> fetch, SponsorFetch result)
+    {
+        try
+        {
+            result.Entries.AddRange(await fetch());
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Reading the sponsors of {Platform} failed", platform);
+            result.FailedPlatforms.Add(platform);
+        }
     }
 
     private async Task<List<SponsorEntry>> FetchGitHubAsync()
     {
-        var token = Environment.GetEnvironmentVariable("GITHUB_SPONSORS_TOKEN");
-        if (string.IsNullOrWhiteSpace(token))
+        if (!HasGitHub)
         {
-            _logger.LogInformation("GITHUB_SPONSORS_TOKEN is unset, skipping GitHub Sponsors");
             return new List<SponsorEntry>();
         }
 
+        var token = Environment.GetEnvironmentVariable("GITHUB_SPONSORS_TOKEN");
         var login = Environment.GetEnvironmentVariable("GITHUB_SPONSORS_LOGIN") ?? "0Lucifer0";
         var entries = new List<SponsorEntry>();
         string cursor = null;
@@ -108,17 +132,12 @@ public class SponsorService
             request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
 
             using var response = await _httpClient.SendAsync(request);
-            if (!response.IsSuccessStatusCode)
-            {
-                _logger.LogWarning("GitHub Sponsors returned {Status}", response.StatusCode);
-                return entries;
-            }
+            response.EnsureSuccessStatusCode();
 
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             if (document.RootElement.TryGetProperty("errors", out var errors))
             {
-                _logger.LogWarning("GitHub Sponsors query failed: {Errors}", errors.ToString());
-                return entries;
+                throw new InvalidOperationException($"GitHub Sponsors query failed: {errors}");
             }
 
             var sponsorships = document.RootElement
@@ -168,14 +187,13 @@ public class SponsorService
 
     private async Task<List<SponsorEntry>> FetchPatreonAsync()
     {
-        var token = Environment.GetEnvironmentVariable("PATREON_ACCESS_TOKEN");
-        var campaignId = Environment.GetEnvironmentVariable("PATREON_CAMPAIGN_ID");
-        if (string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(campaignId))
+        if (!HasPatreon)
         {
-            _logger.LogInformation("PATREON_ACCESS_TOKEN or PATREON_CAMPAIGN_ID is unset, skipping Patreon");
             return new List<SponsorEntry>();
         }
 
+        var token = Environment.GetEnvironmentVariable("PATREON_ACCESS_TOKEN");
+        var campaignId = Environment.GetEnvironmentVariable("PATREON_CAMPAIGN_ID");
         var namesArePublic = Environment.GetEnvironmentVariable("PATREON_NAMES_PUBLIC") == "true";
         var entries = new List<SponsorEntry>();
         var url = $"https://www.patreon.com/api/oauth2/v2/campaigns/{campaignId}/members"
@@ -188,11 +206,7 @@ public class SponsorService
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
             using var response = await _httpClient.SendAsync(request);
-            if (!response.IsSuccessStatusCode)
-            {
-                _logger.LogWarning("Patreon returned {Status}", response.StatusCode);
-                return entries;
-            }
+            response.EnsureSuccessStatusCode();
 
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             foreach (var member in document.RootElement.GetProperty("data").EnumerateArray())
@@ -227,10 +241,10 @@ public class SponsorService
                 : null;
     }
 
-    public static List<SponsorEntry> ApplyLifetimeFloor(SponsorState state, IEnumerable<SponsorEntry> fetched)
+    public static List<SponsorEntry> ApplyLifetimeFloor(SponsorState state, SponsorFetch fetched)
     {
-        var entries = new List<SponsorEntry>();
-        foreach (var entry in fetched)
+        var entries = state.Snapshot.Where(entry => fetched.FailedPlatforms.Contains(entry.Platform)).ToList();
+        foreach (var entry in fetched.Entries)
         {
             var known = state.Lifetime.TryGetValue(entry.Key, out var stored) ? stored : 0;
             var lifetime = entry.IsActive
