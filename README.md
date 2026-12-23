@@ -30,10 +30,11 @@ A command starts with `/` (`/help`), or follows a mention of the bot.
 | `/sponsors` | Shows the sponsor leaderboard |
 | `/link-sponsor <user> <platform> <id>` | Ties a member to a sponsor |
 | `/unlink-sponsor <platform> <id>` | Removes that tie |
-| `/sponsor-links` | Lists the ties |
+| `/sponsor-links` | Sends you the ties in private |
 | `/sponsor-sync` | Refreshes the leaderboard and the roles now |
 
-The last four commands are for role managers only. A sponsor's platform is
+The last four commands are for role managers of the `SPONSOR_GUILD_ID` server
+only. A sponsor's platform is
 `github`, with their login as id, or `patreon`, with their member id.
 
 ## Running
@@ -68,11 +69,14 @@ runs.
 | `SPONSOR_CHANNEL_ID` | Channel where the leaderboard is posted |
 | `SPONSOR_REPORT_HOUR` | UTC hour of the daily post, 9 by default |
 
-A platform without its token is skipped. Patreon names are anonymous unless
+A platform without its token is skipped, and its last known sponsors stay.
+Patreon names are anonymous unless
 shown, as Patreon's API has no privacy flag.
 
 The first sync creates the `Supporter`, `Gold Supporter`, `Legendary Supporter`
-and `Top Sponsor` roles; the bot's own role has to sit above them. No platform
+and `Top Sponsor` roles, or uses the ones with those names; the bot's own role
+has to sit above them. It only takes a role away from members it gave one to.
+No platform
 says who a sponsor is on Discord, so a sponsor gets a role only once linked.
 Private sponsors are listed as `Anonymous`. GitHub totals are estimated from the
 tier and the start date.

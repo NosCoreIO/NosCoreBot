@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
-using System.Timers;
 using Discord;
 using Discord.WebSocket;
 using Microsoft.Extensions.Logging;
+using Timer = System.Timers.Timer;
 
 namespace NosCoreBot.Services;
 
@@ -23,6 +25,7 @@ public class SponsorSyncService
     private readonly DiscordSocketClient _discord;
     private readonly SponsorService _sponsors;
     private readonly ILogger<SponsorSyncService> _logger;
+    private readonly SemaphoreSlim _runLock = new(1, 1);
     private readonly Timer _timer = new(TimeSpan.FromMinutes(15).TotalMilliseconds);
 
     public SponsorSyncService(DiscordSocketClient discord, SponsorService sponsors,
@@ -66,46 +69,59 @@ public class SponsorSyncService
 
     public async Task<SponsorState> RunAsync(Func<SponsorState, bool> shouldPublish)
     {
-        var fetched = await _sponsors.FetchAsync();
-        var published = false;
-
-        var state = await _sponsors.MutateAsync(async current =>
+        await _runLock.WaitAsync();
+        try
         {
-            current.Snapshot = SponsorService.ApplyLifetimeFloor(current, fetched);
-
-            var guild = GetGuild();
-            if (guild == null)
+            var fetched = await _sponsors.FetchAsync();
+            var state = await _sponsors.MutateAsync(current =>
             {
-                _logger.LogWarning("SPONSOR_GUILD_ID is unset or the bot is not in that guild");
-                return;
+                current.Snapshot = SponsorService.ApplyLifetimeFloor(current, fetched);
+                current.RoleMembers.UnionWith(WantedRoles(current).Keys);
+            });
+
+            var guild = GetGuild()
+                ?? throw new InvalidOperationException("SPONSOR_GUILD_ID is unset or the bot is not in that server");
+            try
+            {
+                if (shouldPublish(state))
+                {
+                    await PublishAsync(guild, state);
+                }
+            }
+            finally
+            {
+                await SyncRolesAsync(guild, state);
             }
 
-            await SyncRolesAsync(guild, current);
-
-            if (!shouldPublish(current))
-            {
-                return;
-            }
-
-            if (ulong.TryParse(Environment.GetEnvironmentVariable("SPONSOR_CHANNEL_ID"), out var channelId)
-                && guild.GetTextChannel(channelId) is { } channel)
-            {
-                await channel.SendMessageAsync(embed: BuildEmbed(current.Snapshot));
-                current.LastReportUtc = DateTime.UtcNow;
-                published = true;
-            }
-            else
-            {
-                _logger.LogWarning("SPONSOR_CHANNEL_ID is unset or not a text channel in the guild");
-            }
-        });
-
-        if (published)
+            return state;
+        }
+        finally
         {
-            _logger.LogInformation("Posted the sponsor leaderboard with {Count} entries", state.Snapshot.Count);
+            _runLock.Release();
+        }
+    }
+
+    // The day is claimed before posting, so a failed save can never post the same day twice.
+    private async Task PublishAsync(SocketGuild guild, SponsorState state)
+    {
+        if (!ulong.TryParse(Environment.GetEnvironmentVariable("SPONSOR_CHANNEL_ID"), out var channelId)
+            || guild.GetTextChannel(channelId) is not { } channel)
+        {
+            throw new InvalidOperationException("SPONSOR_CHANNEL_ID is unset or not a text channel in the server");
         }
 
-        return state;
+        await _sponsors.MutateAsync(current => current.LastReportUtc = DateTime.UtcNow);
+        try
+        {
+            await channel.SendMessageAsync(embed: BuildEmbed(state.Snapshot));
+        }
+        catch
+        {
+            await _sponsors.MutateAsync(current => current.LastReportUtc = state.LastReportUtc);
+            throw;
+        }
+
+        _logger.LogInformation("Posted the sponsor leaderboard with {Count} entries", state.Snapshot.Count);
     }
 
     private SocketGuild GetGuild()
@@ -113,6 +129,26 @@ public class SponsorSyncService
         return ulong.TryParse(Environment.GetEnvironmentVariable("SPONSOR_GUILD_ID"), out var guildId)
             ? _discord.GetGuild(guildId)
             : null;
+    }
+
+    public static IEnumerable<string> LinkMessages(IReadOnlyDictionary<string, ulong> links)
+    {
+        var message = new StringBuilder();
+        foreach (var line in links.Select(link => $"`{link.Key}` -> <@{link.Value}>\n"))
+        {
+            if (message.Length + line.Length > DiscordConfig.MaxMessageSize)
+            {
+                yield return message.ToString();
+                message.Clear();
+            }
+
+            message.Append(line);
+        }
+
+        if (message.Length > 0)
+        {
+            yield return message.ToString();
+        }
     }
 
     public static Embed BuildEmbed(IReadOnlyList<SponsorEntry> snapshot)
@@ -148,9 +184,8 @@ public class SponsorSyncService
         return builder.Build();
     }
 
-    public async Task SyncRolesAsync(SocketGuild guild, SponsorState state)
+    public static Dictionary<ulong, HashSet<string>> WantedRoles(SponsorState state)
     {
-        var roles = await EnsureRolesAsync(guild);
         var topSponsor = state.Snapshot.FirstOrDefault(entry => entry.IsActive);
         var wantedByMember = new Dictionary<ulong, HashSet<string>>();
 
@@ -161,12 +196,7 @@ public class SponsorSyncService
                 continue;
             }
 
-            if (!wantedByMember.TryGetValue(discordId, out var wanted))
-            {
-                wanted = new HashSet<string>();
-                wantedByMember[discordId] = wanted;
-            }
-
+            var wanted = new HashSet<string>();
             var earned = Tiers.FirstOrDefault(tier => entry.MonthlyCents >= tier.MinimumCents).Name;
             if (earned != null)
             {
@@ -177,29 +207,78 @@ public class SponsorSyncService
             {
                 wanted.Add(TopSponsorRole);
             }
+
+            if (wanted.Count == 0)
+            {
+                continue;
+            }
+
+            if (wantedByMember.TryGetValue(discordId, out var already))
+            {
+                already.UnionWith(wanted);
+            }
+            else
+            {
+                wantedByMember[discordId] = wanted;
+            }
         }
 
-        var managedIds = roles.Values.Select(role => role.Id).ToHashSet();
-        var members = wantedByMember.Keys
-            .Select(guild.GetUser)
-            .Where(member => member != null)
-            .Concat(guild.Users.Where(member => member.Roles.Any(role => managedIds.Contains(role.Id))))
-            .DistinctBy(member => member.Id);
+        return wantedByMember;
+    }
 
-        foreach (var member in members)
+    private async Task SyncRolesAsync(SocketGuild guild, SponsorState state)
+    {
+        var roles = await EnsureRolesAsync(guild);
+        var wantedByMember = WantedRoles(state);
+        var cleared = new List<ulong>();
+        var failures = new List<Exception>();
+
+        foreach (var memberId in state.RoleMembers)
         {
-            var wanted = wantedByMember.TryGetValue(member.Id, out var names) ? names : new HashSet<string>();
-            foreach (var (name, role) in roles)
+            var isWanted = wantedByMember.TryGetValue(memberId, out var wanted);
+            try
             {
-                var hasRole = member.Roles.Any(memberRole => memberRole.Id == role.Id);
-                if (wanted.Contains(name) && !hasRole)
+                if (guild.GetUser(memberId) is not { } member)
                 {
-                    await member.AddRoleAsync(role);
+                    continue;
                 }
-                else if (!wanted.Contains(name) && hasRole)
+
+                await ApplyRolesAsync(member, roles, wanted ?? new HashSet<string>());
+                if (!isWanted)
                 {
-                    await member.RemoveRoleAsync(role);
+                    cleared.Add(memberId);
                 }
+            }
+            catch (Exception exception)
+            {
+                failures.Add(exception);
+            }
+        }
+
+        if (cleared.Count > 0)
+        {
+            await _sponsors.MutateAsync(current => current.RoleMembers.ExceptWith(cleared));
+        }
+
+        if (failures.Count > 0)
+        {
+            throw new AggregateException("The roles of some sponsors could not be updated", failures);
+        }
+    }
+
+    private static async Task ApplyRolesAsync(SocketGuildUser member, Dictionary<string, IRole> roles,
+        HashSet<string> wanted)
+    {
+        foreach (var (name, role) in roles)
+        {
+            var hasRole = member.Roles.Any(memberRole => memberRole.Id == role.Id);
+            if (wanted.Contains(name) && !hasRole)
+            {
+                await member.AddRoleAsync(role);
+            }
+            else if (!wanted.Contains(name) && hasRole)
+            {
+                await member.RemoveRoleAsync(role);
             }
         }
     }

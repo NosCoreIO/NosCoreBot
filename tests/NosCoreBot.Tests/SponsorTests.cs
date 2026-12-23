@@ -14,9 +14,9 @@ namespace NosCoreBot.Tests
             return new SponsorEntry("github", id, id, isPublic, isActive, monthlyCents, lifetimeCents);
         }
 
-        private static SponsorFetch Fetched(SponsorEntry[] entries, params string[] failedPlatforms)
+        private static SponsorFetch Fetched(SponsorEntry[] entries, params string[] unreadPlatforms)
         {
-            return new SponsorFetch(entries.ToList(), failedPlatforms.ToHashSet());
+            return new SponsorFetch(entries.ToList(), unreadPlatforms.ToHashSet());
         }
 
         [TestMethod]
@@ -114,6 +114,51 @@ namespace NosCoreBot.Tests
             StringAssert.Contains(embed.Description, "public-one");
             StringAssert.Contains(embed.Description, "Anonymous");
             Assert.IsFalse(embed.Description.Contains("private-one"));
+        }
+
+        [TestMethod]
+        public void PatreonNamesStayAnonymousUnlessTheSettingShowsThem()
+        {
+            var embed = SponsorSyncService.BuildEmbed(new[]
+            {
+                new SponsorEntry("patreon", "1", "patron-one", true, true, 1000, 12000)
+            });
+
+            Assert.IsFalse(embed.Description.Contains("patron-one"));
+        }
+
+        [TestMethod]
+        public void ALinkedSponsorEarnsTheTierOfTheMonthlyAmount()
+        {
+            var state = new SponsorState
+            {
+                Links = { ["github:big"] = 1, ["github:small"] = 2, ["github:ended"] = 3 },
+                Snapshot =
+                {
+                    Entry("ended", false, 0, 90000),
+                    Entry("big", true, 5000, 50000),
+                    Entry("small", true, 300, 600),
+                    Entry("unlinked", true, 300, 300)
+                }
+            };
+
+            var wanted = SponsorSyncService.WantedRoles(state);
+
+            CollectionAssert.AreEquivalent(new ulong[] { 1, 2 }, wanted.Keys.ToArray());
+            CollectionAssert.AreEquivalent(new[] { "Legendary Supporter", "Top Sponsor" }, wanted[1].ToArray());
+            CollectionAssert.AreEquivalent(new[] { "Supporter" }, wanted[2].ToArray());
+        }
+
+        [TestMethod]
+        public void ALongLinkListIsSplitIntoMessagesDiscordAccepts()
+        {
+            var links = Enumerable.Range(0, 200)
+                .ToDictionary(index => $"github:sponsor-with-a-long-name-{index}", index => (ulong)index);
+
+            var messages = SponsorSyncService.LinkMessages(links).ToList();
+
+            Assert.IsTrue(messages.All(message => message.Length <= 2000));
+            Assert.AreEqual(200, messages.Sum(message => message.Count(character => character == '\n')));
         }
 
         [TestMethod]

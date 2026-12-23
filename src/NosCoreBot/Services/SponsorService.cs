@@ -26,7 +26,7 @@ public record SponsorEntry(string Platform, string Id, string DisplayName, bool 
     public static string KeyOf(string platform, string id) => $"{platform}:{id}".ToLowerInvariant();
 }
 
-public record SponsorFetch(List<SponsorEntry> Entries, HashSet<string> FailedPlatforms);
+public record SponsorFetch(List<SponsorEntry> Entries, HashSet<string> UnreadPlatforms);
 
 public class SponsorState
 {
@@ -35,6 +35,9 @@ public class SponsorState
     public Dictionary<string, int> Lifetime { get; set; } = new();
 
     public List<SponsorEntry> Snapshot { get; set; } = new();
+
+    // Members whose sponsor roles come from the bot; roles handed out by hand to anyone else are left alone.
+    public HashSet<ulong> RoleMembers { get; set; } = new();
 
     public DateTime? LastReportUtc { get; set; }
 
@@ -79,6 +82,8 @@ public class SponsorService
 
     public static bool IsConfigured => HasGitHub || HasPatreon;
 
+    private static bool PatreonNamesArePublic => Environment.GetEnvironmentVariable("PATREON_NAMES_PUBLIC") == "true";
+
     private static bool HasGitHub => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GITHUB_SPONSORS_TOKEN"));
 
     private static bool HasPatreon => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PATREON_ACCESS_TOKEN"))
@@ -87,14 +92,21 @@ public class SponsorService
     public async Task<SponsorFetch> FetchAsync()
     {
         var result = new SponsorFetch(new List<SponsorEntry>(), new HashSet<string>());
-        await FetchPlatformAsync("github", FetchGitHubAsync, result);
-        await FetchPlatformAsync("patreon", FetchPatreonAsync, result);
+        await FetchPlatformAsync("github", HasGitHub, FetchGitHubAsync, result);
+        await FetchPlatformAsync("patreon", HasPatreon, FetchPatreonAsync, result);
         return result;
     }
 
-    // A platform that cannot be read in full is reported as failed, so its sponsors keep their roles.
-    private async Task FetchPlatformAsync(string platform, Func<Task<List<SponsorEntry>>> fetch, SponsorFetch result)
+    // A platform that is not read in full is reported as unread, so its sponsors keep their roles.
+    private async Task FetchPlatformAsync(string platform, bool isConfigured, Func<Task<List<SponsorEntry>>> fetch,
+        SponsorFetch result)
     {
+        if (!isConfigured)
+        {
+            result.UnreadPlatforms.Add(platform);
+            return;
+        }
+
         try
         {
             result.Entries.AddRange(await fetch());
@@ -102,17 +114,12 @@ public class SponsorService
         catch (Exception exception)
         {
             _logger.LogWarning(exception, "Reading the sponsors of {Platform} failed", platform);
-            result.FailedPlatforms.Add(platform);
+            result.UnreadPlatforms.Add(platform);
         }
     }
 
     private async Task<List<SponsorEntry>> FetchGitHubAsync()
     {
-        if (!HasGitHub)
-        {
-            return new List<SponsorEntry>();
-        }
-
         var token = Environment.GetEnvironmentVariable("GITHUB_SPONSORS_TOKEN");
         var login = Environment.GetEnvironmentVariable("GITHUB_SPONSORS_LOGIN") ?? "0Lucifer0";
         var entries = new List<SponsorEntry>();
@@ -187,22 +194,18 @@ public class SponsorService
 
     private async Task<List<SponsorEntry>> FetchPatreonAsync()
     {
-        if (!HasPatreon)
-        {
-            return new List<SponsorEntry>();
-        }
-
         var token = Environment.GetEnvironmentVariable("PATREON_ACCESS_TOKEN");
         var campaignId = Environment.GetEnvironmentVariable("PATREON_CAMPAIGN_ID");
-        var namesArePublic = Environment.GetEnvironmentVariable("PATREON_NAMES_PUBLIC") == "true";
         var entries = new List<SponsorEntry>();
-        var url = $"https://www.patreon.com/api/oauth2/v2/campaigns/{campaignId}/members"
-            + "?fields%5Bmember%5D=full_name,patron_status,currently_entitled_amount_cents,lifetime_support_cents"
-            + "&page%5Bcount%5D=100";
+        var firstPage = $"https://www.patreon.com/api/oauth2/v2/campaigns/{campaignId}/members"
+            + "?fields%5Bmember%5D=full_name,patron_status,currently_entitled_amount_cents,"
+            + "campaign_lifetime_support_cents&page%5Bcount%5D=100";
+        string cursor = null;
 
-        while (url != null)
+        do
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                cursor == null ? firstPage : $"{firstPage}&page%5Bcursor%5D={Uri.EscapeDataString(cursor)}");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
             using var response = await _httpClient.SendAsync(request);
@@ -212,7 +215,8 @@ public class SponsorService
             foreach (var member in document.RootElement.GetProperty("data").EnumerateArray())
             {
                 var attributes = member.GetProperty("attributes");
-                var lifetime = attributes.GetProperty("lifetime_support_cents").GetInt32();
+                var support = attributes.GetProperty("campaign_lifetime_support_cents");
+                var lifetime = support.ValueKind == JsonValueKind.Number ? support.GetInt32() : 0;
                 if (lifetime <= 0)
                 {
                     continue;
@@ -220,17 +224,17 @@ public class SponsorService
 
                 var isActive = attributes.GetProperty("patron_status").GetString() == "active_patron";
                 entries.Add(new SponsorEntry("patreon", member.GetProperty("id").GetString()!,
-                    attributes.GetProperty("full_name").GetString() ?? "Patron", namesArePublic, isActive,
+                    attributes.GetProperty("full_name").GetString() ?? "Patron", true, isActive,
                     isActive ? attributes.GetProperty("currently_entitled_amount_cents").GetInt32() : 0, lifetime));
             }
 
-            url = NextPatreonPage(document);
-        }
+            cursor = NextPatreonCursor(document);
+        } while (cursor != null);
 
         return entries;
     }
 
-    private static string NextPatreonPage(JsonDocument document)
+    private static string NextPatreonCursor(JsonDocument document)
     {
         return document.RootElement.TryGetProperty("meta", out var meta)
             && meta.TryGetProperty("pagination", out var pagination)
@@ -243,7 +247,7 @@ public class SponsorService
 
     public static List<SponsorEntry> ApplyLifetimeFloor(SponsorState state, SponsorFetch fetched)
     {
-        var entries = state.Snapshot.Where(entry => fetched.FailedPlatforms.Contains(entry.Platform)).ToList();
+        var entries = state.Snapshot.Where(entry => fetched.UnreadPlatforms.Contains(entry.Platform)).ToList();
         foreach (var entry in fetched.Entries)
         {
             var known = state.Lifetime.TryGetValue(entry.Key, out var stored) ? stored : 0;
@@ -329,7 +333,7 @@ public class SponsorService
 
     public static string DisplayName(SponsorEntry entry)
     {
-        return entry.IsPublic ? entry.DisplayName : "Anonymous";
+        return entry.IsPublic && (entry.Platform != "patreon" || PatreonNamesArePublic) ? entry.DisplayName : "Anonymous";
     }
 
     public static string Money(int cents)

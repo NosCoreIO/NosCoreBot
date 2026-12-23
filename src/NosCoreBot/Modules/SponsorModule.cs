@@ -1,8 +1,8 @@
-using System.Linq;
 using System.Threading.Tasks;
 using Discord;
 using Discord.Commands;
 using Discord.WebSocket;
+using NosCoreBot.Precondition;
 using NosCoreBot.Services;
 
 namespace NosCoreBot.Modules;
@@ -30,6 +30,7 @@ public class SponsorModule : ModuleBase<SocketCommandContext>
     [Command("link-sponsor")]
     [Name("link-sponsor <user> <platform> <id>")]
     [Summary("link a discord member to a sponsor account so they get their role")]
+    [RequireSponsorGuild]
     [RequireUserPermission(GuildPermission.ManageRoles)]
     public async Task LinkSponsor(SocketGuildUser user, string platform, string id)
     {
@@ -41,6 +42,7 @@ public class SponsorModule : ModuleBase<SocketCommandContext>
     [Command("unlink-sponsor")]
     [Name("unlink-sponsor <platform> <id>")]
     [Summary("remove a sponsor account link")]
+    [RequireSponsorGuild]
     [RequireUserPermission(GuildPermission.ManageRoles)]
     public async Task UnlinkSponsor(string platform, string id)
     {
@@ -53,16 +55,24 @@ public class SponsorModule : ModuleBase<SocketCommandContext>
     [Command("sponsor-sync")]
     [Name("sponsor-sync")]
     [Summary("refresh sponsors, post the leaderboard and apply roles now")]
+    [RequireSponsorGuild]
     [RequireUserPermission(GuildPermission.ManageRoles)]
     public async Task SyncNow()
     {
+        if (!SponsorService.IsConfigured)
+        {
+            await ReplyAsync("No funding platform is configured.");
+            return;
+        }
+
         var state = await _sync.RunAsync(_ => true);
         await ReplyAsync($"Synced {state.Snapshot.Count} sponsors.");
     }
 
     [Command("sponsor-links")]
     [Name("sponsor-links")]
-    [Summary("list the sponsor account links")]
+    [Summary("send you the sponsor account links in private")]
+    [RequireSponsorGuild]
     [RequireUserPermission(GuildPermission.ManageRoles)]
     public async Task ShowLinks()
     {
@@ -73,6 +83,11 @@ public class SponsorModule : ModuleBase<SocketCommandContext>
             return;
         }
 
-        await ReplyAsync(string.Join('\n', state.Links.Select(link => $"`{link.Key}` -> <@{link.Value}>")));
+        foreach (var message in SponsorSyncService.LinkMessages(state.Links))
+        {
+            await Context.User.SendMessageAsync(message);
+        }
+
+        await ReplyAsync("Sent you the sponsor links in private.");
     }
 }
