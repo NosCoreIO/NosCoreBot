@@ -18,7 +18,7 @@ public class SponsorSyncService
         ("Supporter", 300, Color.Blue)
     };
 
-    public const string TopSponsorRole = "Top Sponsor";
+    private const string TopSponsorRole = "Top Sponsor";
 
     private readonly DiscordSocketClient _discord;
     private readonly SponsorService _sponsors;

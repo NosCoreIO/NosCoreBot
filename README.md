@@ -28,8 +28,13 @@ A command starts with `/` (`/help`), or follows a mention of the bot.
 | `/role-remove <user> <role>` | Admins only: takes a role away |
 | `/reset-i18n` | Empties the list of missing translations |
 | `/sponsors` | Shows the sponsor leaderboard |
-| `/link-sponsor <user> <platform> <id>`, `/unlink-sponsor <platform> <id>`, `/sponsor-links` | Role managers only: ties a member to a sponsor account so they get their role. Platforms: `github` (the login), `patreon` (the member id) |
-| `/sponsor-sync` | Role managers only: refreshes the sponsors, posts the leaderboard and applies the roles now |
+| `/link-sponsor <user> <platform> <id>` | Ties a member to a sponsor |
+| `/unlink-sponsor <platform> <id>` | Removes that tie |
+| `/sponsor-links` | Lists the ties |
+| `/sponsor-sync` | Refreshes the leaderboard and the roles now |
+
+The last four commands are for role managers only. A sponsor's platform is
+`github`, with their login as id, or `patreon`, with their member id.
 
 ## Running
 
@@ -47,21 +52,30 @@ dotnet build/net11.0/NosCoreBot.dll
 
 ## Sponsor leaderboard
 
-Every 15 minutes the bot reads the sponsors from the funding platforms and applies the sponsor roles; once a day it posts
-the leaderboard. The state is kept in `sponsors.json` in the bucket. With no platform configured, nothing runs.
+Every 15 minutes the bot reads the sponsors from the funding platforms and
+applies the sponsor roles; once a day it posts the leaderboard. The state is
+kept in `sponsors.json` in the bucket. With no platform configured, nothing
+runs.
 
 | Variable | Purpose |
 |---|---|
-| `GITHUB_SPONSORS_TOKEN` | Token with `read:user`. GitHub Sponsors is skipped without it |
+| `GITHUB_SPONSORS_TOKEN` | Token with `read:user` |
 | `GITHUB_SPONSORS_LOGIN` | Maintainer login, `0Lucifer0` by default |
-| `PATREON_ACCESS_TOKEN`, `PATREON_CAMPAIGN_ID` | Creator token and campaign. Patreon is skipped without them |
-| `PATREON_NAMES_PUBLIC` | `true` shows Patreon names; they are anonymous otherwise, as Patreon's API has no privacy flag |
-| `SPONSOR_GUILD_ID`, `SPONSOR_CHANNEL_ID` | Where the roles are applied and the leaderboard is posted |
+| `PATREON_ACCESS_TOKEN` | Creator token |
+| `PATREON_CAMPAIGN_ID` | Campaign |
+| `PATREON_NAMES_PUBLIC` | `true` shows Patreon names |
+| `SPONSOR_GUILD_ID` | Server where the roles are applied |
+| `SPONSOR_CHANNEL_ID` | Channel where the leaderboard is posted |
 | `SPONSOR_REPORT_HOUR` | UTC hour of the daily post, 9 by default |
 
-The first sync creates the `Supporter`, `Gold Supporter`, `Legendary Supporter` and `Top Sponsor` roles; the bot's own role
-has to sit above them. No platform says who a sponsor is on Discord, so a sponsor gets a role only once linked.
-Private sponsors are listed as `Anonymous`. GitHub totals are estimated from the tier and the start date.
+A platform without its token is skipped. Patreon names are anonymous unless
+shown, as Patreon's API has no privacy flag.
+
+The first sync creates the `Supporter`, `Gold Supporter`, `Legendary Supporter`
+and `Top Sponsor` roles; the bot's own role has to sit above them. No platform
+says who a sponsor is on Discord, so a sponsor gets a role only once linked.
+Private sponsors are listed as `Anonymous`. GitHub totals are estimated from the
+tier and the start date.
 
 ## Contributing
 
