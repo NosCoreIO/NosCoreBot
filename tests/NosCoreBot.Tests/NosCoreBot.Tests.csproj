@@ -16,4 +16,8 @@
     <ProjectReference Include="..\..\src\NosCoreBot\NosCoreBot.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\NosCoreBot\NosCoreBot.csproj" />
+  </ItemGroup>
+
 </Project>
