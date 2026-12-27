@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Data;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -12,11 +10,8 @@ using Amazon;
 using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
-using ConsoleTableExt;
 using Discord.WebSocket;
-using Humanizer;
 using Newtonsoft.Json;
-using NosCoreBot.Precondition;
 
 namespace NosCoreBot.Modules
 {
@@ -80,7 +75,7 @@ namespace NosCoreBot.Modules
         [Command("add-points")]
         [Name("add-points <user> <type> <amount>")]
         [Summary("add points to a user")]
-        [RequireUserPermissionOrWebhook(GuildPermission.ManageMessages, new[] { "Travis CI" })]
+        [RequireUserPermission(GuildPermission.ManageMessages)]
         [RequireBotPermission(GuildPermission.ManageMessages)]
         public async Task AddPoints(SocketGuildUser user, PointType type, int amount)
         {
@@ -126,72 +121,14 @@ namespace NosCoreBot.Modules
         [Command("leaderboard")]
         [Name("leaderboard <user?>")]
         [Summary("show leaderboard")]
-        [RequireUserPermissionOrWebhook(GuildPermission.Administrator, new[] { "Travis CI" })]
+        [RequireUserPermission(GuildPermission.Administrator)]
         [RequireBotPermission(GuildPermission.Administrator)]
         public async Task ShowLeaderboard(SocketGuildUser user = null)
         {
             var users = (user == null ? await DownloadUsers() : await InitializeUser(user)).OrderByDescending(s => s.Score).ToList();
-            var leaderboard = (user == null ? users :
-                users.Where(s => s.Username == user.Username));
-            var rank = user == null ? 1 : users.FindIndex(s => s.Username == user.Username) + 1;
-            var builder = new EmbedBuilder();
-
-            builder.WithTitle("Point Leaderboard");
-            var table = new DataTable();
-            table.Columns.Add("Rank  ", typeof(string));
-            table.Columns.Add("Username ", typeof(string));
-            table.Columns.Add("Donation    ", typeof(int));
-            table.Columns.Add("Packets     ", typeof(int));
-            table.Columns.Add("Contribution", typeof(int));
-
-            foreach (var userFromList in leaderboard)
-            {
-                var ranking = (rank == 1 ? "🥇" :
-                        (rank == 2 ? "🥈" :
-                            (rank == 3 ? "🥉" : "\u2728")))
-                    + rank.Ordinalize(new CultureInfo("en"));
-                var username = $"**{userFromList.Username}**";
-                table.Rows.Add(ranking, username, userFromList.Get(PointType.DonationPoint),
-                    userFromList.Get(PointType.PacketPoint), userFromList.Get(PointType.ContributionPoint));
-                rank++;
-                if (rank == 25)
-                {
-                    break;
-                }
-            }
-
-            var text = ConsoleTableBuilder.From(table)
-                .WithFormat(ConsoleTableBuilderFormat.Minimal)
-                .TrimColumn()
-                .Export().ToString();
-            var title = text.Replace(" ", "\u2007\u2007").Split('\n')[0];
-            var contentarray = text.Replace(' ', '\u2000').Split('\n');
-            var currentSize = 0;
-            var content = "";
-            for (var i = 2; i < contentarray.Length; i++)
-            {
-                var contentToAdd = string.Join('\n', contentarray[i]);
-                if (currentSize + contentToAdd.Length > 1024)
-                {
-                    currentSize = 0;
-                    builder.AddField(title, content, false);
-                    content = "";
-                    title = "---";
-                }
-
-                currentSize += contentToAdd.Length;
-                content += contentToAdd;
-
-                if (i + 1 == contentarray.Length)
-                {
-                    currentSize = 0;
-                    builder.AddField(title, content, false);
-                    content = "";
-                }
-            }
-            builder.WithColor(Color.Red);
-            builder.WithFooter("Note: The points on the leaderboard don't have the same value.\nContribution:x10 --- Donation:x5 --- Packets:x5 (past translation points still count x1)");
-            await ReplyAsync("", false, builder.Build());
+            var ranked = users.Select((s, index) => (Rank: index + 1, User: s));
+            var shown = user == null ? ranked.Take(Leaderboard.Size) : ranked.Where(s => s.User.Username == user.Username);
+            await ReplyAsync("", false, Leaderboard.Build(shown.ToList()));
         }
     }
 }

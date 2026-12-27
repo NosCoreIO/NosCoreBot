@@ -2,75 +2,85 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
+using System.Net;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
-using System.Timers;
 using Amazon;
 using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
-using Discord;
-using Discord.Commands;
 using Discord.WebSocket;
 using ICSharpCode.SharpZipLib.BZip2;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using NosCore.ParserInputGenerator.Downloader;
 using NosCore.ParserInputGenerator.Extractor;
-using NosCore.Shared.Enumerations;
-using NosCoreBot.Modules;
-using ICSharpCode.SharpZipLib.Zip.Compression.Streams;
-using ICSharpCode.SharpZipLib.GZip;
+using NosCore.ParserInputGenerator.Generator;
 using ICSharpCode.SharpZipLib.Tar;
-using ICSharpCode.SharpZipLib.Zip;
 
 namespace NosCoreBot.Services
 {
     public class TimeHandlingService
     {
         private readonly DiscordSocketClient _discord;
-        private readonly Timer _aTimer = new Timer(TimeSpan.FromHours(1).TotalMilliseconds);
+        private const ulong ParserFilesChannel = 719772084968095775;
+        private readonly Timer _aTimer;
         private readonly IClientDownloader _client;
         private readonly IExtractor _extractor;
+        private readonly ILogger<TimeHandlingService> _logger;
+        private readonly SemaphoreSlim _running = new(1, 1);
+        private ClientManifest _unsavedManifest;
 
-        private readonly string[] _parserInputFiles = {
-            "NScliData_CZ.NOS",
-            "NScliData_DE.NOS",
-            "NScliData_ES.NOS",
-            "NScliData_FR.NOS",
-            "NScliData_IT.NOS",
-            "NScliData_PL.NOS",
-            "NScliData_RU.NOS",
-            "NScliData_TR.NOS",
-            "NScliData_UK.NOS",
-            "NSlangData_CZ.NOS",
-            "NSlangData_DE.NOS",
-            "NSlangData_ES.NOS",
-            "NSlangData_FR.NOS",
-            "NSlangData_IT.NOS",
-            "NSlangData_PL.NOS",
-            "NSlangData_RU.NOS",
-            "NSlangData_TR.NOS",
-            "NSlangData_UK.NOS",
-            "NStcData.NOS",
-            "NSgtdData.NOS"
-        };
-
-        public TimeHandlingService(IServiceProvider services, IClientDownloader client, IExtractor extractor)
+        public TimeHandlingService(IServiceProvider services, IClientDownloader client, IExtractor extractor,
+            ILogger<TimeHandlingService> logger)
         {
             _discord = services.GetRequiredService<DiscordSocketClient>();
-            _aTimer.Elapsed += UploadInputFiles;
-            _aTimer.Start();
             _client = client;
             _extractor = extractor;
+            _logger = logger;
+            _aTimer = new Timer(async _ => await UploadInputFilesAsync(), null, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
         }
 
+        // A failed run is logged and tried again an hour later, so it never stops the bot.
         public async Task UploadInputFilesAsync()
         {
+            if (!await _running.WaitAsync(0))
+            {
+                return;
+            }
+
+            try
+            {
+                await PublishInputFilesAsync();
+            }
+            catch (Exception e)
+            {
+                _logger.LogError(e, "Publishing the parser input files failed");
+            }
+            finally
+            {
+                _running.Release();
+            }
+        }
+
+        public async Task PublishInputFilesAsync()
+        {
+            if (_discord.GetChannel(ParserFilesChannel) is not SocketTextChannel channel)
+            {
+                throw new InvalidOperationException($"The bot cannot see channel {ParserFilesChannel}.");
+            }
+
             using var client = new AmazonS3Client(new BasicAWSCredentials(
                 Environment.GetEnvironmentVariable("S3_ACCESS_KEY"),
                 Environment.GetEnvironmentVariable("S3_SECRET_KEY")), RegionEndpoint.USWest2);
+
+            // Posted by an earlier run that could not save it, so saving it now keeps it from being posted twice.
+            if (_unsavedManifest != null)
+            {
+                await SaveManifestAsync(client, _unsavedManifest);
+            }
 
             var manifest = await _client.DownloadManifest();
             manifest.Entries = manifest.Entries.Select(s =>
@@ -78,7 +88,7 @@ namespace NosCoreBot.Services
                 s.File = s.File.Replace('\\', Path.DirectorySeparatorChar);
                 return s;
             }).ToArray();
-            var fileslist = _parserInputFiles.Select(o => $"NostaleData{Path.DirectorySeparatorChar}{o}").ToList();
+            var fileslist = ParserInputBuilder.Archives.Select(o => $"NostaleData{Path.DirectorySeparatorChar}{o}").ToList();
             manifest.Entries = manifest.Entries.Where(s => fileslist.Contains(s.File)).ToArray();
 
             var request = new GetObjectRequest
@@ -96,7 +106,8 @@ namespace NosCoreBot.Services
                     previousManifest = JsonConvert.DeserializeObject<ClientManifest>(await reader.ReadToEndAsync());
                 }
             }
-            catch
+            // S3 answers Forbidden for a missing object when the key may not list the bucket.
+            catch (AmazonS3Exception e) when (e.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden)
             {
                 previousManifest = new ClientManifest()
                 {
@@ -104,7 +115,7 @@ namespace NosCoreBot.Services
                 };
             }
 
-            var previoussha1s = previousManifest.Entries.Select(s => s.Sha1);
+            var previoussha1s = previousManifest.Entries.Select(s => s.Sha1).ToHashSet();
             if (!manifest.Entries.Select(s => s.Sha1).All(s => previoussha1s.Contains(s)))
             {
                 var archiveName =
@@ -143,38 +154,33 @@ namespace NosCoreBot.Services
                     }
                 }
 
-                var emptyfile = JsonConvert.SerializeObject(manifest);
+                var archive = new FileInfo(archiveName);
+                if ((ulong)archive.Length > channel.Guild.MaxUploadLimit)
                 {
-                    await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(emptyfile));
-                    var putRequest = new PutObjectRequest
-                    {
-                        BucketName = Environment.GetEnvironmentVariable("S3_BUCKET"),
-                        Key = "clientmanifest.json",
-                        ContentType = "text/json",
-                        InputStream = stream
-                    };
-                    await client.PutObjectAsync(putRequest);
+                    await channel.SendMessageAsync($"<:altz:699420721088168036><:altz:699420721088168036><:altz:699420721088168036>Parser Too Heavy<:altz:699420721088168036><:altz:699420721088168036><:altz:699420721088168036>\n - Size : {archive.Length}");
+                }
+                else
+                {
+                    var alq = string.Concat(Enumerable.Repeat("<:altq:699420721130242159>", 20));
+                    await channel.SendFileAsync(archiveName, $"{alq}\n<:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651>PARSER FILES GENERATED<:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651>\n{alq}");
                 }
 
-                if (_discord.GetChannel(719772084968095775) is SocketTextChannel channel)
-                {
-                    var file = new FileInfo(archiveName);
-                    if ((ulong)file.Length > channel.Guild.MaxUploadLimit)
-                    {
-                        var send = await channel.SendMessageAsync($"<:altz:699420721088168036><:altz:699420721088168036><:altz:699420721088168036>Parser Too Heavy<:altz:699420721088168036><:altz:699420721088168036><:altz:699420721088168036>\n - Size : {file.Length}");
-                    }
-                    else
-                    {
-                        var alq = string.Concat(Enumerable.Repeat("<:altq:699420721130242159>", 20));
-                        var send = await channel.SendFileAsync(archiveName, $"{alq}\n<:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651>PARSER FILES GENERATED<:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651>\n{alq}");
-                    }
-                }
+                _unsavedManifest = manifest;
+                await SaveManifestAsync(client, manifest);
             }
         }
 
-        private void UploadInputFiles(object source, ElapsedEventArgs e)
+        private async Task SaveManifestAsync(AmazonS3Client client, ClientManifest manifest)
         {
-            Task.Run(UploadInputFilesAsync);
+            await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(manifest)));
+            await client.PutObjectAsync(new PutObjectRequest
+            {
+                BucketName = Environment.GetEnvironmentVariable("S3_BUCKET"),
+                Key = "clientmanifest.json",
+                ContentType = "text/json",
+                InputStream = stream
+            });
+            _unsavedManifest = null;
         }
     }
 }
