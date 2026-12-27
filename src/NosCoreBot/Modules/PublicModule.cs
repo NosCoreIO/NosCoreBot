@@ -31,7 +31,7 @@ namespace NosCoreBot.Modules
             await ((SocketTextChannel)Context.Channel).DeleteMessagesAsync(deletable);
             if (deletable.Count < messages.Count)
             {
-                await ReplyAsync($"{messages.Count - deletable.Count} messages are older than two weeks and can only be deleted by hand.");
+                await ReplyAsync($"{messages.Count - deletable.Count} messages are too old to delete in bulk (two weeks is the limit) and can only be deleted by hand.");
             }
         }
 

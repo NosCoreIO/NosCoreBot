@@ -31,7 +31,7 @@ namespace NosCoreBot.Services
         private readonly IExtractor _extractor;
         private readonly ILogger<TimeHandlingService> _logger;
         private readonly SemaphoreSlim _running = new(1, 1);
-        private string[] _postedSha1s = [];
+        private ClientManifest _unsavedManifest;
 
         public TimeHandlingService(IServiceProvider services, IClientDownloader client, IExtractor extractor,
             ILogger<TimeHandlingService> logger)
@@ -76,6 +76,12 @@ namespace NosCoreBot.Services
                 Environment.GetEnvironmentVariable("S3_ACCESS_KEY"),
                 Environment.GetEnvironmentVariable("S3_SECRET_KEY")), RegionEndpoint.USWest2);
 
+            // Posted by an earlier run that could not save it, so saving it now keeps it from being posted twice.
+            if (_unsavedManifest != null)
+            {
+                await SaveManifestAsync(client, _unsavedManifest);
+            }
+
             var manifest = await _client.DownloadManifest();
             manifest.Entries = manifest.Entries.Select(s =>
             {
@@ -109,7 +115,7 @@ namespace NosCoreBot.Services
                 };
             }
 
-            var previoussha1s = previousManifest.Entries.Select(s => s.Sha1).Concat(_postedSha1s).ToHashSet();
+            var previoussha1s = previousManifest.Entries.Select(s => s.Sha1).ToHashSet();
             if (!manifest.Entries.Select(s => s.Sha1).All(s => previoussha1s.Contains(s)))
             {
                 var archiveName =
@@ -159,20 +165,22 @@ namespace NosCoreBot.Services
                     await channel.SendFileAsync(archiveName, $"{alq}\n<:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651>PARSER FILES GENERATED<:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651>\n{alq}");
                 }
 
-                _postedSha1s = manifest.Entries.Select(s => s.Sha1).ToArray();
-                var emptyfile = JsonConvert.SerializeObject(manifest);
-                {
-                    await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(emptyfile));
-                    var putRequest = new PutObjectRequest
-                    {
-                        BucketName = Environment.GetEnvironmentVariable("S3_BUCKET"),
-                        Key = "clientmanifest.json",
-                        ContentType = "text/json",
-                        InputStream = stream
-                    };
-                    await client.PutObjectAsync(putRequest);
-                }
+                _unsavedManifest = manifest;
+                await SaveManifestAsync(client, manifest);
             }
+        }
+
+        private async Task SaveManifestAsync(AmazonS3Client client, ClientManifest manifest)
+        {
+            await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(manifest)));
+            await client.PutObjectAsync(new PutObjectRequest
+            {
+                BucketName = Environment.GetEnvironmentVariable("S3_BUCKET"),
+                Key = "clientmanifest.json",
+                ContentType = "text/json",
+                InputStream = stream
+            });
+            _unsavedManifest = null;
         }
     }
 }
