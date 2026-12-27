@@ -21,7 +21,7 @@ A command starts with `/` (`/help`), or follows a mention of the bot.
 |---|---|
 | `/help` | Lists the commands |
 | `/add-points <user> <type> <amount>`, `/info-points`, `/leaderboard` | Gives, shows and ranks members' points. Types: `ContributionPoint` (code, x10), `DonationPoint` (x5), `PacketPoint` (packet logs, x5); past `TranslationPoint`s still count x1 |
-| `/delete-message <amount>` | Deletes the last messages; Discord does not let a bot delete those older than two weeks together |
+| `/delete-message <amount>` | Deletes the last messages, up to two weeks old |
 | `/clear` | Text channels only: replaces the channel with an empty copy that keeps its settings, permissions and webhooks |
 | `/contributor <user> [message]` | Admins only: gives the Contributor role and announces it in `general`, with the message if given |
 | `/role-add <user> <role>` | Admins only: gives a role |

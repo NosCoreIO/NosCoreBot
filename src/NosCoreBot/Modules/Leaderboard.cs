@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using ConsoleTableExt;
 using Discord;
 using Humanizer;
@@ -10,7 +11,7 @@ namespace NosCoreBot.Modules
 {
     public static class Leaderboard
     {
-        public const int Size = 24;
+        public static int Size => 24;
 
         public static Embed Build(IReadOnlyCollection<(int Rank, User User)> users)
         {
@@ -47,20 +48,20 @@ namespace NosCoreBot.Modules
                 .TrimColumn()
                 .Export().ToString().ReplaceLineEndings("\n").Split('\n');
             var title = lines[0].Replace(" ", "\u2007\u2007");
-            var content = "";
+            var content = new StringBuilder();
             foreach (var line in lines.Skip(2).Where(l => l.Length > 0).Select(l => l.Replace(' ', '\u2000')))
             {
                 if (content.Length + 1 + line.Length > EmbedFieldBuilder.MaxFieldValueLength)
                 {
-                    builder.AddField(title, content);
-                    content = "";
+                    builder.AddField(title, content.ToString());
+                    content.Clear();
                     title = "---";
                 }
 
-                content += content.Length == 0 ? line : $"\n{line}";
+                content.Append(content.Length == 0 ? "" : "\n").Append(line);
             }
 
-            return builder.AddField(title, content).Build();
+            return builder.AddField(title, content.ToString()).Build();
         }
     }
 }

@@ -40,7 +40,7 @@ namespace NosCoreBot.Services
             _client = client;
             _extractor = extractor;
             _logger = logger;
-            _aTimer = new Timer(_ => _ = UploadInputFilesAsync(), null, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
+            _aTimer = new Timer(_ => UploadInputFilesAsync(), null, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
         }
 
         // A failed run is logged and tried again an hour later, so it never stops the bot.
@@ -151,12 +151,12 @@ namespace NosCoreBot.Services
                 var archive = new FileInfo(archiveName);
                 if ((ulong)archive.Length > channel.Guild.MaxUploadLimit)
                 {
-                    var send = await channel.SendMessageAsync($"<:altz:699420721088168036><:altz:699420721088168036><:altz:699420721088168036>Parser Too Heavy<:altz:699420721088168036><:altz:699420721088168036><:altz:699420721088168036>\n - Size : {archive.Length}");
+                    await channel.SendMessageAsync($"<:altz:699420721088168036><:altz:699420721088168036><:altz:699420721088168036>Parser Too Heavy<:altz:699420721088168036><:altz:699420721088168036><:altz:699420721088168036>\n - Size : {archive.Length}");
                 }
                 else
                 {
                     var alq = string.Concat(Enumerable.Repeat("<:altq:699420721130242159>", 20));
-                    var send = await channel.SendFileAsync(archiveName, $"{alq}\n<:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651>PARSER FILES GENERATED<:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651>\n{alq}");
+                    await channel.SendFileAsync(archiveName, $"{alq}\n<:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651>PARSER FILES GENERATED<:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651><:altp:699420720819732651>\n{alq}");
                 }
 
                 _postedSha1s = manifest.Entries.Select(s => s.Sha1).ToArray();
