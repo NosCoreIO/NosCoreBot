@@ -40,7 +40,7 @@ namespace NosCoreBot.Services
             _client = client;
             _extractor = extractor;
             _logger = logger;
-            _aTimer = new Timer(_ => UploadInputFilesAsync(), null, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
+            _aTimer = new Timer(async _ => await UploadInputFilesAsync(), null, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
         }
 
         // A failed run is logged and tried again an hour later, so it never stops the bot.
