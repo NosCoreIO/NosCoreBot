@@ -1,14 +1,18 @@
+using System;
+using System.Linq;
 using Discord;
 using Discord.Commands;
 using System.Threading.Tasks;
 using Discord.WebSocket;
 using NosCoreBot.Extensions;
-using NosCoreBot.Precondition;
 
 namespace NosCoreBot.Modules
 {
     public class PublicModule : ModuleBase<SocketCommandContext>
     {
+        // Discord refuses the whole request when one message is older than two weeks.
+        private static readonly TimeSpan BulkDeleteLimit = TimeSpan.FromDays(14) - TimeSpan.FromMinutes(1);
+
         [Command("delete-message")]
         [Name("delete-message <amount>")]
         [Summary("Deletes a specified amount of messages")]
@@ -16,22 +20,35 @@ namespace NosCoreBot.Modules
         [RequireBotPermission(GuildPermission.ManageMessages)]
         public async Task Delete(int amount)
         {
-            var messages = await Context.Channel.GetMessagesAsync(amount + 1).FlattenAsync();
-            await ((SocketTextChannel)Context.Channel).DeleteMessagesAsync(messages);
+            if (amount < 1)
+            {
+                await ReplyAsync("The amount must be at least 1.");
+                return;
+            }
+
+            var messages = (await Context.Channel.GetMessagesAsync(amount + 1).FlattenAsync()).ToList();
+            var deletable = messages.Where(m => DateTimeOffset.UtcNow - m.Timestamp < BulkDeleteLimit).ToList();
+            await ((SocketTextChannel)Context.Channel).DeleteMessagesAsync(deletable);
+            if (deletable.Count < messages.Count)
+            {
+                await ReplyAsync($"{messages.Count - deletable.Count} messages are older than two weeks and can only be deleted by hand.");
+            }
         }
 
         [Command("clear")]
         [Name("clear")]
         [Summary("clear all messages")]
-        [RequireUserPermissionOrWebhook(GuildPermission.Administrator, new[] { "Travis CI" })]
+        [RequireUserPermission(GuildPermission.Administrator)]
         [RequireBotPermission(GuildPermission.Administrator)]
         public async Task Clear()
         {
-            var clone = (Context.Channel as ITextChannel)?.CloneChannelAsync();
-            if (clone != null)
+            if (Context.Channel is not ITextChannel channel || channel is IThreadChannel or IVoiceChannel)
             {
-                await clone;
+                await ReplyAsync("Only a text channel can be cleared.");
+                return;
             }
+
+            await channel.CloneChannelAsync();
         }
     }
 }

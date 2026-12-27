@@ -32,7 +32,7 @@ namespace NosCoreBot.Services
         public async Task MessageReceivedAsync(SocketMessage rawMessage)
         {
             if (!(rawMessage is SocketUserMessage message)) { return; }
-            if (message.Source != MessageSource.User && message.Source != MessageSource.Webhook) { return; }
+            if (message.Source != MessageSource.User) { return; }
             var argPos = 0;
             if (!message.HasStringPrefix("/", ref argPos) && !message.HasMentionPrefix(_discord.CurrentUser, ref argPos)) { return; }
 
@@ -47,7 +47,7 @@ namespace NosCoreBot.Services
 				return;
 			}
             
-            await context.Channel.SendMessageAsync($"error: {result}");
+            await context.Channel.SendMessageAsync($"error: {result}", allowedMentions: AllowedMentions.None);
         }
     }
 }

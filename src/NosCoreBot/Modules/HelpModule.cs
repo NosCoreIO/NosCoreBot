@@ -1,5 +1,6 @@
 using Discord;
 using Discord.Commands;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -18,37 +19,21 @@ namespace NosCoreBot.Modules
         [Name("help")]
         public async Task HelpAsync()
         {
+            var lines = new List<string> { "These are the commands you can use" };
+            foreach (var cmd in _service.Commands.Where(c => !string.IsNullOrWhiteSpace(c.Summary)))
+            {
+                var result = await cmd.CheckPreconditionsAsync(Context);
+                if (result.IsSuccess)
+                {
+                    lines.Add($"`/{cmd.Name}` {cmd.Summary}");
+                }
+            }
+
             var builder = new EmbedBuilder()
             {
                 Color = new Color(114, 137, 218),
-                Description = "These are the commands you can use"
+                Description = string.Join('\n', lines)
             };
-
-            foreach (var module in _service.Modules)
-            {
-                string description = null;
-                string title = null;
-                foreach (var cmd in module.Commands)
-                {
-                    var result = await cmd.CheckPreconditionsAsync(Context);
-                    if (result.IsSuccess)
-                    {
-                        title = $"/{cmd.Name}";
-                        description += cmd.Summary;
-                    }
-                       
-                }
-
-                if (!string.IsNullOrWhiteSpace(description))
-                {
-                    builder.AddField(x =>
-                    {
-                        x.Name = title;
-                        x.Value = description;
-                        x.IsInline = false;
-                    });
-                }
-            }
 
             await ReplyAsync("", false, builder.Build());
         }
@@ -61,7 +46,7 @@ namespace NosCoreBot.Modules
 
             if (!result.IsSuccess)
             {
-                await ReplyAsync($"Sorry, I couldn't find a command like **{command}**.");
+                await ReplyAsync($"Sorry, I couldn't find a command like **{command}**.", allowedMentions: AllowedMentions.None);
                 return;
             }
             

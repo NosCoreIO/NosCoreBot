@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Discord;
 
@@ -16,21 +17,9 @@ namespace NosCoreBot.Extensions
                     x.IsNsfw = channel.IsNsfw;
                     x.Position = channel.Position;
                     x.CategoryId = channel.CategoryId;
+                    x.SlowModeInterval = channel.SlowModeInterval;
+                    x.PermissionOverwrites = new Optional<IEnumerable<Overwrite>>(channel.PermissionOverwrites);
                 });
-
-            foreach (var permissionOverwrite in channel.PermissionOverwrites)
-                switch (permissionOverwrite.TargetType)
-                {
-                    case PermissionTarget.Role:
-                        var role = guild.GetRole(permissionOverwrite.TargetId);
-                        await newChannel.AddPermissionOverwriteAsync(role, permissionOverwrite.Permissions);
-                        break;
-
-                    case PermissionTarget.User:
-                        var user = await guild.GetUserAsync(permissionOverwrite.TargetId);
-                        await newChannel.AddPermissionOverwriteAsync(user, permissionOverwrite.Permissions);
-                        break;
-                }
 
             var hooks = await channel.GetWebhooksAsync();
             foreach (var hook in hooks)

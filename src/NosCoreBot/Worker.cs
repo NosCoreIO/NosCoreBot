@@ -54,7 +54,7 @@ public class Worker : BackgroundService
         {
             try
             {
-                await _thservice.UploadInputFilesAsync();
+                await _thservice.PublishInputFilesAsync();
             }
             finally
             {

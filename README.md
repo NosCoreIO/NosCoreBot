@@ -21,8 +21,8 @@ A command starts with `/` (`/help`), or follows a mention of the bot.
 |---|---|
 | `/help` | Lists the commands |
 | `/add-points <user> <type> <amount>`, `/info-points`, `/leaderboard` | Gives, shows and ranks members' points. Types: `ContributionPoint` (code, x10), `DonationPoint` (x5), `PacketPoint` (packet logs, x5); past `TranslationPoint`s still count x1 |
-| `/delete-message <amount>` | Deletes the last messages |
-| `/clear` | Replaces the channel with an empty copy that keeps its settings, permissions and webhooks |
+| `/delete-message <amount>` | Deletes the last messages; Discord does not let a bot delete those older than two weeks together |
+| `/clear` | Text channels only: replaces the channel with an empty copy that keeps its settings, permissions and webhooks |
 | `/contributor <user> [message]` | Admins only: gives the Contributor role and announces it in `general`, with the message if given |
 | `/role-add <user> <role>` | Admins only: gives a role |
 | `/role-remove <user> <role>` | Admins only: takes a role away |
@@ -31,7 +31,7 @@ A command starts with `/` (`/help`), or follows a mention of the bot.
 ## Running
 
 The bot reads its settings from the environment: `token` (the Discord bot token); `S3_ACCESS_KEY`,
-`S3_SECRET_KEY` and `S3_BUCKET` for the bucket it publishes the parser input files to; and `S3_KEY`, the object
+`S3_SECRET_KEY` and `S3_BUCKET` for the bucket that remembers which client files were already posted on Discord; and `S3_KEY`, the object
 `reset-i18n` writes. `RUN_ONCE=true` runs the publishing job once and exits.
 
 The points commands read `contribution.json` from the bucket and never create it, so upload one holding `[]` before
